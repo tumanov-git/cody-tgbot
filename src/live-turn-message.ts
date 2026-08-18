@@ -167,6 +167,21 @@ export class LiveTurnMessage {
     });
   }
 
+  async deleteCompletedIfEmpty(): Promise<boolean> {
+    if (!this.finalized || this.status !== "completed" || this.entries.size > 0) return false;
+    await this.waitForInitialMessage();
+    if (!this.messageId) return false;
+    try {
+      await this.options.bot.api.deleteMessage(this.options.chatId, this.messageId);
+      this.messageId = undefined;
+      this.lastRenderedText = "";
+      return true;
+    } catch (error) {
+      console.warn("Failed to delete empty completed status message:", error);
+      return false;
+    }
+  }
+
   dispose(): void {
     this.stopLiveUpdates();
   }

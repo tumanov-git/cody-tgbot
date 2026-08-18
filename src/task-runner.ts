@@ -188,6 +188,7 @@ export class TaskRunner {
       if (managedBotAction && buttonMessageId) {
         await this.options.managedBots?.markDelivered(managedBotAction.requestId, buttonMessageId);
       }
+      await liveMessage.deleteCompletedIfEmpty();
     } catch (error) {
       if (this.options.isShuttingDown()) throw error;
       if (finalized) {
