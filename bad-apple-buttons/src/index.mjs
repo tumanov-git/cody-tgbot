@@ -8,6 +8,9 @@ const apiRoot = `https://api.telegram.org/bot${token}`;
 const frames = JSON.parse(
   await readFile(new URL("./frames.json", import.meta.url), "utf8"),
 );
+const asciiFrames = JSON.parse(
+  await readFile(new URL("./ascii-frames.json", import.meta.url), "utf8"),
+);
 
 let updateOffset = 0;
 const playbacks = new Map();
@@ -96,6 +99,64 @@ async function play(chatId) {
   }
 }
 
+function escapeHtml(value) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function asciiText(frame) {
+  return `<pre>${escapeHtml(frame)}</pre>\n/stop — остановить`;
+}
+
+async function playAscii(chatId) {
+  stop(chatId);
+  const controller = new AbortController();
+  playbacks.set(chatId, controller);
+  const { signal } = controller;
+  const message = await call("sendMessage", {
+    chat_id: chatId,
+    text: asciiText(asciiFrames[0]),
+    parse_mode: "HTML",
+  }, signal);
+
+  let frameDelay = 1000;
+  try {
+    for (let index = 1; index < asciiFrames.length; index += 1) {
+      await sleep(frameDelay, signal);
+      try {
+        await call("editMessageText", {
+          chat_id: chatId,
+          message_id: message.message_id,
+          text: asciiText(asciiFrames[index]),
+          parse_mode: "HTML",
+        }, signal);
+      } catch (error) {
+        const retryAfter = error instanceof TelegramError
+          ? error.response.parameters?.retry_after
+          : undefined;
+        if (error instanceof TelegramError && retryAfter) {
+          frameDelay = Math.max(1000, retryAfter * 1000);
+          await sleep(frameDelay, signal);
+          continue;
+        }
+        if (error instanceof TelegramError && /message is not modified/i.test(error.message)) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    await call("editMessageText", {
+      chat_id: chatId,
+      message_id: message.message_id,
+      text: "ASCII Bad Apple · готово.",
+    }, signal);
+  } finally {
+    if (playbacks.get(chatId) === controller) playbacks.delete(chatId);
+  }
+}
+
 async function handleUpdate(update) {
   if (update.callback_query) {
     await call("answerCallbackQuery", { callback_query_id: update.callback_query.id });
@@ -122,12 +183,24 @@ async function handleUpdate(update) {
         text: "Показ оборвался. Нажми /badapple ещё раз.",
       }).catch(() => {});
     });
+    return;
+  }
+  if (command === "/ascii") {
+    void playAscii(chatId).catch(async (error) => {
+      if (error?.message === "stopped") return;
+      console.error("ASCII playback failed", error);
+      await call("sendMessage", {
+        chat_id: chatId,
+        text: "ASCII-показ оборвался. Нажми /ascii ещё раз.",
+      }).catch(() => {});
+    });
   }
 }
 
 await call("setMyCommands", {
   commands: [
     { command: "badapple", description: "Запустить Bad Apple" },
+    { command: "ascii", description: "Запустить ASCII-версию" },
     { command: "stop", description: "Остановить показ" },
   ],
 });
