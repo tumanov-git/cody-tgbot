@@ -109,7 +109,7 @@ function escapeHtml(value) {
 function asciiText(frame) {
   const fixedFrame = frame
     .split("\n")
-    .map((line) => line.padEnd(32, " ").replaceAll(" ", "⠀"))
+    .map((line) => line.padEnd(32, " ").replaceAll(" ", " "))
     .join("\n");
   return `<code>${escapeHtml(fixedFrame)}</code>\n/stop — остановить`;
 }
