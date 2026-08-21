@@ -107,7 +107,7 @@ function escapeHtml(value) {
 }
 
 function asciiText(frame) {
-  return `<pre>${escapeHtml(frame)}</pre>\n/stop — остановить`;
+  return `<code>${escapeHtml(frame)}\n────────────────────────────────</code>\n/stop — остановить`;
 }
 
 async function playAscii(chatId) {
