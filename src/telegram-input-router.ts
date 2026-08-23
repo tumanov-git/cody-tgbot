@@ -101,6 +101,22 @@ export function registerTelegramInputRoutes(
     const queued = voiceQueueDepth > 0;
     voiceQueueDepth += 1;
     incrementVoiceJobs(contextKey);
+    let resolveUserInput!: (value: string | undefined) => void;
+    const deferredUserInput = new Promise<string | undefined>((resolve) => {
+      resolveUserInput = resolve;
+    });
+    tasks.enqueueDeferredUserInputFromOrigin(
+      {
+        updateId: ctx.update.update_id,
+        privateChat: ctx.chat.type === "private",
+      },
+      contextKey,
+      chatId,
+      session,
+      deferredUserInput,
+      { queueDisplayText: "Голосовое сообщение" },
+      ctx,
+    );
     const previousJob = voiceQueueTail;
     let releaseSlot!: () => void;
     voiceQueueTail = new Promise<void>((resolve) => {
@@ -122,6 +138,7 @@ export function registerTelegramInputRoutes(
     } catch (error) {
       voiceQueueDepth -= 1;
       decrementVoiceJobs(contextKey);
+      resolveUserInput(undefined);
       releaseSlot();
       throw error;
     }
@@ -176,19 +193,16 @@ export function registerTelegramInputRoutes(
         releaseSlot();
       }
 
-      if (!transcript) return;
+      if (!transcript) {
+        resolveUserInput(undefined);
+        return;
+      }
       const contextualTranscript = withTelegramMessageContext(transcript, ctx.message, {
         attachmentLabel: ctx.message.voice ? "голосовое сообщение" : "аудиофайл",
       });
-      await tasks.enqueueUserInput(
-        ctx,
-        contextKey,
-        chatId,
-        session,
-        buildVoiceAgentPrompt(contextualTranscript),
-        { queueDisplayText: transcript },
-      );
+      resolveUserInput(buildVoiceAgentPrompt(contextualTranscript));
     })().catch((error) => {
+      resolveUserInput(undefined);
       console.error("Voice transcription queue failed:", friendlyErrorText(error));
     });
   });

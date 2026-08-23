@@ -56,14 +56,19 @@ type BatchedUserInput = {
   origin: { updateId: number; privateChat: boolean };
   replyContext?: Context;
   session: CodexSessionService;
-  userInput: CodexPromptInput;
+  userInput: Promise<CodexPromptInput | undefined>;
   options?: EnqueuePromptOptions;
+};
+
+type ResolvedBatchedUserInput = Omit<BatchedUserInput, "userInput"> & {
+  userInput: CodexPromptInput;
 };
 
 type PendingUserInputBatch = {
   contextKey: TelegramContextKey;
   chatId: TelegramChatId;
   openedAt: number;
+  maxWaitMs: number;
   items: BatchedUserInput[];
   timer?: NodeJS.Timeout;
   liveMessageId?: number;
@@ -266,6 +271,28 @@ export class TaskController {
     options?: EnqueuePromptOptions,
     replyContext?: Context,
   ): void {
+    this.enqueueDeferredUserInputFromOrigin(
+      origin,
+      contextKey,
+      chatId,
+      session,
+      Promise.resolve(userInput),
+      options,
+      replyContext,
+      USER_INPUT_MAX_WAIT_MS,
+    );
+  }
+
+  enqueueDeferredUserInputFromOrigin(
+    origin: { updateId: number; privateChat: boolean },
+    contextKey: TelegramContextKey,
+    chatId: TelegramChatId,
+    session: CodexSessionService,
+    userInput: Promise<CodexPromptInput | undefined>,
+    options?: EnqueuePromptOptions,
+    replyContext?: Context,
+    maxWaitMs = Number.POSITIVE_INFINITY,
+  ): void {
     let batch = this.pendingUserInputBatches.get(contextKey);
     if (!batch) {
       const openedAt = Date.now();
@@ -273,11 +300,14 @@ export class TaskController {
         contextKey,
         chatId,
         openedAt,
+        maxWaitMs,
         items: [],
         statusPromise: Promise.resolve(),
       };
       this.pendingUserInputBatches.set(contextKey, batch);
       batch.statusPromise = this.startBatchStatus(batch, replyContext);
+    } else {
+      batch.maxWaitMs = Math.max(batch.maxWaitMs, maxWaitMs);
     }
 
     batch.items.push({
@@ -349,7 +379,7 @@ export class TaskController {
 
   private scheduleUserInputBatch(batch: PendingUserInputBatch): void {
     if (batch.timer) clearTimeout(batch.timer);
-    const remaining = Math.max(0, USER_INPUT_MAX_WAIT_MS - (Date.now() - batch.openedAt));
+    const remaining = Math.max(0, batch.maxWaitMs - (Date.now() - batch.openedAt));
     const delay = Math.min(USER_INPUT_SETTLE_MS, remaining);
     batch.timer = setTimeout(() => {
       void this.flushUserInputBatch(batch.contextKey);
@@ -390,7 +420,25 @@ export class TaskController {
 
     try {
       await batch.statusPromise;
-      const merged = mergeBatchedUserInputs(batch.items);
+      const settledItems = await Promise.all(batch.items.map(async (item) => {
+        try {
+          const userInput = await item.userInput;
+          return userInput ? { ...item, userInput } : undefined;
+        } catch (error) {
+          console.error(`Failed to prepare deferred Telegram input for ${contextKey}:`, formatError(error));
+          return undefined;
+        }
+      }));
+      const resolvedItems = settledItems.filter(
+        (item): item is ResolvedBatchedUserInput => Boolean(item),
+      );
+      if (resolvedItems.length === 0) {
+        if (batch.liveMessageId) {
+          await this.bot.api.deleteMessage(Number(batch.chatId), batch.liveMessageId).catch(() => {});
+        }
+        return;
+      }
+      const merged = mergeBatchedUserInputs(resolvedItems);
       await this.enqueueFromOrigin(
         merged.origin,
         batch.contextKey,
@@ -541,7 +589,7 @@ export class TaskController {
   }
 }
 
-function mergeBatchedUserInputs(items: BatchedUserInput[]): {
+function mergeBatchedUserInputs(items: ResolvedBatchedUserInput[]): {
   origin: { updateId: number; privateChat: boolean };
   replyContext?: Context;
   session: CodexSessionService;
