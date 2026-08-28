@@ -1,62 +1,86 @@
-import { vi } from "vitest";
-
-const dictation = vi.hoisted(() => ({
-  transcribe: vi.fn(),
-}));
-
-vi.mock("../src/codex-dictation.js", () => ({
-  transcribeWithCodexDictation: dictation.transcribe,
-}));
-
 import {
+  _resetCloudflareWhisperHook,
   _resetFasterWhisperHook,
+  _setCloudflareWhisperHook,
   _setFasterWhisperHook,
   buildVoiceAgentPrompt,
   transcribeAudio,
 } from "../src/voice.js";
 
 describe("voice transcription", () => {
+  const originalAccountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const originalApiToken = process.env.CLOUDFLARE_WORKERS_AI_TOKEN;
+
   afterEach(() => {
-    dictation.transcribe.mockReset();
+    _resetCloudflareWhisperHook();
     _resetFasterWhisperHook();
+    restoreEnvironment("CLOUDFLARE_ACCOUNT_ID", originalAccountId);
+    restoreEnvironment("CLOUDFLARE_WORKERS_AI_TOKEN", originalApiToken);
   });
 
-  it("uses Codex dictation first", async () => {
-    dictation.transcribe.mockResolvedValue({ text: "привет", durationMs: 12 });
-    const whisper = vi.fn();
-    _setFasterWhisperHook(whisper);
-
-    await expect(transcribeAudio("/tmp/voice.ogg")).resolves.toMatchObject({
-      text: "привет",
-      backend: "codex",
-    });
-    expect(whisper).not.toHaveBeenCalled();
-  });
-
-  it("falls back only to faster-whisper", async () => {
-    dictation.transcribe.mockRejectedValue(new Error("dictation unavailable"));
+  it("uses local faster-whisper when Cloudflare is not configured", async () => {
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CLOUDFLARE_WORKERS_AI_TOKEN;
     _setFasterWhisperHook(async () => ({
-      text: "резервная расшифровка",
+      text: "локальная расшифровка",
       backend: "faster-whisper",
       durationMs: 25,
       detail: "medium / ru / int8",
     }));
 
     await expect(transcribeAudio("/tmp/voice.ogg")).resolves.toMatchObject({
-      text: "резервная расшифровка",
+      text: "локальная расшифровка",
       backend: "faster-whisper",
-      detail: "medium / ru / int8 / fallback after Codex dictation error",
+      detail: "medium / ru / int8",
     });
   });
 
-  it("reports both failures without exposing another provider path", async () => {
-    dictation.transcribe.mockRejectedValue(new Error("dictation unavailable"));
+  it("uses Cloudflare Whisper when it is configured", async () => {
+    process.env.CLOUDFLARE_ACCOUNT_ID = "account-id";
+    process.env.CLOUDFLARE_WORKERS_AI_TOKEN = "workers-ai-token";
+    _setCloudflareWhisperHook(async () => ({
+      text: "облачная расшифровка",
+      backend: "cloudflare-whisper",
+      durationMs: 15,
+      detail: "whisper-large-v3-turbo / ru",
+    }));
+    _setFasterWhisperHook(async () => {
+      throw new Error("local fallback must not run");
+    });
+
+    await expect(transcribeAudio("/tmp/voice.ogg")).resolves.toMatchObject({
+      text: "облачная расшифровка",
+      backend: "cloudflare-whisper",
+    });
+  });
+
+  it("falls back to local faster-whisper when Cloudflare fails", async () => {
+    process.env.CLOUDFLARE_ACCOUNT_ID = "account-id";
+    process.env.CLOUDFLARE_WORKERS_AI_TOKEN = "workers-ai-token";
+    _setCloudflareWhisperHook(async () => {
+      throw new Error("Cloudflare rate limit");
+    });
+    _setFasterWhisperHook(async () => ({
+      text: "резервная расшифровка",
+      backend: "faster-whisper",
+      durationMs: 25,
+    }));
+
+    await expect(transcribeAudio("/tmp/voice.ogg")).resolves.toMatchObject({
+      text: "резервная расшифровка",
+      backend: "faster-whisper",
+    });
+  });
+
+  it("reports local recognition failures", async () => {
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CLOUDFLARE_WORKERS_AI_TOKEN;
     _setFasterWhisperHook(async () => {
       throw new Error("whisper unavailable");
     });
 
     await expect(transcribeAudio("/tmp/voice.ogg")).rejects.toThrow(
-      "Codex и faster-whisper",
+      "whisper unavailable",
     );
   });
 
@@ -68,3 +92,8 @@ describe("voice transcription", () => {
     expect(prompt).toContain("Radal Zayn");
   });
 });
+
+function restoreEnvironment(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}

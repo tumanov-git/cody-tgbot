@@ -1,18 +1,26 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { transcribeWithCodexDictation } from "./codex-dictation.js";
-
 export interface TranscriptionResult {
   text: string;
-  backend: "codex" | "faster-whisper";
+  backend: "cloudflare-whisper" | "faster-whisper";
   durationMs: number;
   detail?: string;
 }
 
+const CLOUDFLARE_WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo";
+
+let runCloudflareWhisper: (filePath: string) => Promise<TranscriptionResult> = runCloudflareWhisperRequest;
 let runFasterWhisper: (filePath: string) => Promise<TranscriptionResult> = runFasterWhisperProcess;
+
+export function _setCloudflareWhisperHook(
+  hook: (filePath: string) => Promise<TranscriptionResult>,
+): void {
+  runCloudflareWhisper = hook;
+}
 
 export function _setFasterWhisperHook(
   hook: (filePath: string) => Promise<TranscriptionResult>,
@@ -22,6 +30,10 @@ export function _setFasterWhisperHook(
 
 export function _resetFasterWhisperHook(): void {
   runFasterWhisper = runFasterWhisperProcess;
+}
+
+export function _resetCloudflareWhisperHook(): void {
+  runCloudflareWhisper = runCloudflareWhisperRequest;
 }
 
 export function buildVoiceAgentPrompt(transcript: string): string {
@@ -36,26 +48,89 @@ export function buildVoiceAgentPrompt(transcript: string): string {
 }
 
 export async function transcribeAudio(filePath: string): Promise<TranscriptionResult> {
-  try {
-    const result = await transcribeWithCodexDictation(filePath);
-    return {
-      ...result,
-      backend: "codex",
-      detail: "ChatGPT / Codex Desktop dictation",
-    };
-  } catch (codexError) {
+  if (isCloudflareWhisperConfigured()) {
     try {
-      const result = await runFasterWhisper(filePath);
-      return {
-        ...result,
-        detail: [result.detail, "fallback after Codex dictation error"].filter(Boolean).join(" / "),
-      };
-    } catch (whisperError) {
-      throw new Error(
-        `Не удалось распознать голос через Codex и faster-whisper: ${errorMessage(codexError)}; ${errorMessage(whisperError)}`,
-      );
+      const result = await runCloudflareWhisper(filePath);
+      console.log(JSON.stringify({
+        event: "voice_transcription",
+        backend: result.backend,
+        status: "ok",
+        durationMs: result.durationMs,
+      }));
+      return result;
+    } catch (error) {
+      console.warn(JSON.stringify({
+        event: "voice_transcription",
+        backend: "cloudflare-whisper",
+        status: "fallback",
+        error: errorMessage(error).slice(0, 500),
+      }));
     }
   }
+
+  const result = await runFasterWhisper(filePath);
+  console.log(JSON.stringify({
+    event: "voice_transcription",
+    backend: result.backend,
+    status: "ok",
+    durationMs: result.durationMs,
+  }));
+  return result;
+}
+
+async function runCloudflareWhisperRequest(filePath: string): Promise<TranscriptionResult> {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const apiToken = process.env.CLOUDFLARE_WORKERS_AI_TOKEN?.trim();
+  if (!accountId || !apiToken) {
+    throw new Error("Cloudflare Workers AI credentials are not configured");
+  }
+
+  const audio = await readFile(filePath);
+  const startedAt = Date.now();
+  const response = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_WHISPER_MODEL}`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        audio: audio.toString("base64"),
+        task: "transcribe",
+      }),
+      signal: AbortSignal.timeout(60_000),
+    },
+  );
+
+  const responseBody = await response.text();
+  if (!response.ok) {
+    throw new Error(`Cloudflare Whisper HTTP ${response.status}: ${responseBody.slice(0, 500)}`);
+  }
+
+  const payload = JSON.parse(responseBody) as {
+    success?: unknown;
+    result?: { text?: unknown };
+    errors?: unknown;
+  };
+  const text = payload.result?.text;
+  if (payload.success === false || typeof text !== "string" || !text.trim()) {
+    throw new Error(`Cloudflare Whisper returned no text: ${JSON.stringify(payload.errors ?? []).slice(0, 500)}`);
+  }
+
+  return {
+    text,
+    backend: "cloudflare-whisper",
+    durationMs: Date.now() - startedAt,
+    detail: CLOUDFLARE_WHISPER_MODEL,
+  };
+}
+
+function isCloudflareWhisperConfigured(): boolean {
+  return Boolean(
+    process.env.CLOUDFLARE_ACCOUNT_ID?.trim()
+    && process.env.CLOUDFLARE_WORKERS_AI_TOKEN?.trim(),
+  );
 }
 
 async function runFasterWhisperProcess(filePath: string): Promise<TranscriptionResult> {
