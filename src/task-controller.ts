@@ -76,7 +76,7 @@ type PendingUserInputBatch = {
 };
 
 const USER_INPUT_SETTLE_MS = 1_000;
-const USER_INPUT_MAX_WAIT_MS = 3_000;
+export const USER_INPUT_MAX_WAIT_MS = 3_000;
 
 export class TaskController {
   private readonly contextBusy = new Map<TelegramContextKey, BusyState>();

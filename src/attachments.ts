@@ -67,6 +67,31 @@ export async function stageFile(
   };
 }
 
+export async function stagePersistentUpload(
+  source: Buffer | string,
+  originalName: string,
+  mimeType: string,
+  options: Pick<StageOptions, "workspace" | "maxFileSize"> & { category: string },
+): Promise<StagedFile> {
+  const sizeBytes = typeof source === "string" ? (await stat(source)).size : source.byteLength;
+  if (sizeBytes > options.maxFileSize) {
+    const sizeMB = Math.round(sizeBytes / 1024 / 1024);
+    const maxMB = Math.round(options.maxFileSize / 1024 / 1024);
+    throw new Error(`Файл слишком большой (${sizeMB} MB, максимум ${maxMB} MB)`);
+  }
+
+  const safeName = sanitizeFilename(originalName);
+  const storedName = `${randomUUID().slice(0, 8)}-${safeName}`;
+  const category = sanitizeFilename(options.category).replace(/\.+/gu, "") || "files";
+  const dir = path.join(options.workspace, ".cody-tgbot", "uploads", category);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const localPath = path.join(dir, storedName);
+  if (typeof source === "string") await copyFile(source, localPath);
+  else await writeFile(localPath, source);
+
+  return { originalName, safeName, localPath, mimeType, sizeBytes };
+}
+
 export function buildFileInstructions(files: StagedFile[], outDir: string): string {
   if (files.length === 0) {
     return "";

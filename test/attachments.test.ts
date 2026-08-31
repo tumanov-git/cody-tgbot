@@ -12,6 +12,7 @@ import {
   outboxPath,
   sanitizeFilename,
   stageFile,
+  stagePersistentUpload,
 } from "../src/attachments.js";
 
 describe("sanitizeFilename", () => {
@@ -91,6 +92,36 @@ describe("stageFile", () => {
     expect(result.safeName).toBe("evil.txt");
     expect(result.localPath).toContain("evil.txt");
     expect(result.localPath).not.toContain("..");
+  });
+});
+
+describe("stagePersistentUpload", () => {
+  const testDir = path.join(tmpdir(), `cody-tgbot-persistent-${randomUUID()}`);
+
+  afterEach(async () => {
+    await rm(testDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it("keeps media in a persistent category for later tool calls", async () => {
+    const result = await stagePersistentUpload(
+      Buffer.from("video-data"),
+      "clip.mp4",
+      "video/mp4",
+      { workspace: testDir, maxFileSize: 1024, category: "videos" },
+    );
+
+    expect(result.safeName).toBe("clip.mp4");
+    expect(result.localPath).toContain(path.join(".cody-tgbot", "uploads", "videos"));
+    expect(result.localPath).toMatch(/[a-f0-9]{8}-clip\.mp4$/u);
+    expect(await readFile(result.localPath, "utf8")).toBe("video-data");
+  });
+
+  it("creates different stored names for repeated Telegram filenames", async () => {
+    const options = { workspace: testDir, maxFileSize: 1024, category: "audio" };
+    const first = await stagePersistentUpload(Buffer.from("one"), "track.mp3", "audio/mpeg", options);
+    const second = await stagePersistentUpload(Buffer.from("two"), "track.mp3", "audio/mpeg", options);
+
+    expect(first.localPath).not.toBe(second.localPath);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   inboxPath,
   outboxPath,
   stageFile,
+  stagePersistentUpload,
   type StagedFile,
 } from "./attachments.js";
 import { ensureOutDir } from "./artifacts.js";
@@ -17,7 +18,7 @@ import { friendlyErrorText } from "./error-messages.js";
 import { escapeHTML, PREMIUM_EMOJI, renderPremiumEmoji } from "./format.js";
 import { MediaGroupController } from "./media-groups.js";
 import { maybeReactToMessage } from "./message-reaction.js";
-import { TaskController } from "./task-controller.js";
+import { TaskController, USER_INPUT_MAX_WAIT_MS } from "./task-controller.js";
 import {
   downloadTelegramFile,
   safeEditMessage,
@@ -89,13 +90,13 @@ export function registerTelegramInputRoutes(
     });
   });
 
-  bot.on(["message:voice", "message:audio"], async (ctx) => {
+  bot.on("message:voice", async (ctx) => {
     const contextSession = await tasks.getContextSession(ctx);
     if (!contextSession) return;
     const { contextKey, session } = contextSession;
     const chatId = ctx.chat.id;
 
-    const fileId = ctx.message.voice?.file_id ?? ctx.message.audio?.file_id;
+    const fileId = ctx.message.voice?.file_id;
     if (!fileId) return;
 
     const queued = voiceQueueDepth > 0;
@@ -198,7 +199,7 @@ export function registerTelegramInputRoutes(
         return;
       }
       const contextualTranscript = withTelegramMessageContext(transcript, ctx.message, {
-        attachmentLabel: ctx.message.voice ? "голосовое сообщение" : "аудиофайл",
+        attachmentLabel: "голосовое сообщение",
       });
       resolveUserInput(buildVoiceAgentPrompt(contextualTranscript));
     })().catch((error) => {
@@ -300,15 +301,134 @@ export function registerTelegramInputRoutes(
   });
 
   bot.on(["message:video", "message:video_note"], async (ctx) => {
-    await safeReply(ctx, "Извини, видео я пока не смотрю. Кинь нужный кадр или голосовое — с ними разберусь.", {
-      fallbackText: "Извини, видео я пока не смотрю. Кинь нужный кадр или голосовое — с ними разберусь.",
-    });
+    const contextSession = await tasks.getContextSession(ctx);
+    if (!contextSession) return;
+    const { contextKey, session } = contextSession;
+    const media = ctx.message.video ?? ctx.message.video_note;
+    if (!media) return;
+    const chatId = ctx.chat.id;
+    const turnId = randomUUID().slice(0, 12);
+    const workspace = session.getCurrentWorkspace();
+    const outDir = outboxPath(workspace, turnId);
+    const content = extractTelegramMessageContent(ctx.message);
+    const caption = content.plainText.trim();
+    const originalName = ctx.message.video?.file_name
+      ?? `video-${ctx.message.message_id}.mp4`;
+    const prepared = (async (): Promise<CodexPromptInput | undefined> => {
+      let tempFilePath: string | undefined;
+      try {
+        await ctx.api.sendChatAction(chatId, "typing").catch(() => {});
+        tempFilePath = await downloadTelegramFile(
+          ctx.api,
+          config.telegramBotToken,
+          media.file_id,
+          { apiRoot: config.telegramApiRoot, maxBytes: config.maxFileSize },
+        );
+        const stagedFile = await stagePersistentUpload(
+          tempFilePath,
+          originalName,
+          ctx.message.video?.mime_type ?? "video/mp4",
+          { workspace, maxFileSize: config.maxFileSize, category: "videos" },
+        );
+        await ensureOutDir(outDir);
+        await safeReply(ctx, `${renderPremiumEmoji(PREMIUM_EMOJI.received, "😊")} <b>Получил:</b> <code>${escapeHTML(stagedFile.safeName)}</code>`, {
+          fallbackText: `Получил: ${stagedFile.safeName}`,
+        });
+        const promptInput: CodexPromptInput = {
+          stagedFileInstructions: buildFileInstructions([stagedFile], outDir),
+        };
+        const richCaption = renderTelegramRichContent(content);
+        if (richCaption) promptInput.text = richCaption;
+        return withTelegramMessageContext(promptInput, ctx.message, {
+          attachmentLabel: `видеофайл «${stagedFile.safeName}»`,
+        });
+      } catch (error) {
+        await safeReply(ctx, `<b>Не удалось принять видео:</b> ${escapeHTML(friendlyErrorText(error))}`, {
+          fallbackText: `Не удалось принять видео: ${friendlyErrorText(error)}`,
+        }).catch(() => {});
+        return undefined;
+      } finally {
+        if (tempFilePath) await unlink(tempFilePath).catch(() => {});
+      }
+    })();
+    tasks.enqueueDeferredUserInputFromOrigin(
+      { updateId: ctx.update.update_id, privateChat: ctx.chat.type === "private" },
+      contextKey,
+      chatId,
+      session,
+      prepared,
+      { turnId, outDir, queueDisplayText: caption || originalName },
+      ctx,
+      USER_INPUT_MAX_WAIT_MS,
+    );
   });
 
   bot.on("message:animation", async (ctx) => {
     await safeReply(ctx, "Извини, анимации я пока не вижу. Кинь стоп-кадр.", {
       fallbackText: "Извини, анимации я пока не вижу. Кинь стоп-кадр.",
     });
+  });
+
+  bot.on("message:audio", async (ctx) => {
+    const contextSession = await tasks.getContextSession(ctx);
+    if (!contextSession) return;
+    const { contextKey, session } = contextSession;
+    const audio = ctx.message.audio;
+    if (!audio) return;
+    const chatId = ctx.chat.id;
+    const turnId = randomUUID().slice(0, 12);
+    const workspace = session.getCurrentWorkspace();
+    const outDir = outboxPath(workspace, turnId);
+    const content = extractTelegramMessageContent(ctx.message);
+    const caption = content.plainText.trim();
+    const originalName = audio.file_name ?? audio.title ?? `audio-${ctx.message.message_id}.mp3`;
+    const prepared = (async (): Promise<CodexPromptInput | undefined> => {
+      let tempFilePath: string | undefined;
+      try {
+        await ctx.api.sendChatAction(chatId, "typing").catch(() => {});
+        tempFilePath = await downloadTelegramFile(
+          ctx.api,
+          config.telegramBotToken,
+          audio.file_id,
+          { apiRoot: config.telegramApiRoot, maxBytes: config.maxFileSize },
+        );
+        const stagedFile = await stagePersistentUpload(
+          tempFilePath,
+          originalName,
+          audio.mime_type ?? "audio/mpeg",
+          { workspace, maxFileSize: config.maxFileSize, category: "audio" },
+        );
+        await ensureOutDir(outDir);
+        await safeReply(ctx, `${renderPremiumEmoji(PREMIUM_EMOJI.received, "😊")} <b>Получил:</b> <code>${escapeHTML(stagedFile.safeName)}</code>`, {
+          fallbackText: `Получил: ${stagedFile.safeName}`,
+        });
+        const promptInput: CodexPromptInput = {
+          stagedFileInstructions: buildFileInstructions([stagedFile], outDir),
+        };
+        const richCaption = renderTelegramRichContent(content);
+        if (richCaption) promptInput.text = richCaption;
+        return withTelegramMessageContext(promptInput, ctx.message, {
+          attachmentLabel: `аудиофайл «${stagedFile.safeName}»`,
+        });
+      } catch (error) {
+        await safeReply(ctx, `<b>Не удалось принять аудио:</b> ${escapeHTML(friendlyErrorText(error))}`, {
+          fallbackText: `Не удалось принять аудио: ${friendlyErrorText(error)}`,
+        }).catch(() => {});
+        return undefined;
+      } finally {
+        if (tempFilePath) await unlink(tempFilePath).catch(() => {});
+      }
+    })();
+    tasks.enqueueDeferredUserInputFromOrigin(
+      { updateId: ctx.update.update_id, privateChat: ctx.chat.type === "private" },
+      contextKey,
+      chatId,
+      session,
+      prepared,
+      { turnId, outDir, queueDisplayText: caption || originalName },
+      ctx,
+      USER_INPUT_MAX_WAIT_MS,
+    );
   });
 
   bot.on("message:document", async (ctx) => {
@@ -318,6 +438,11 @@ export function registerTelegramInputRoutes(
     const chatId = ctx.chat.id;
     const doc = ctx.message.document;
     if (!doc) return;
+    const isVideoDocument = doc.mime_type?.startsWith("video/") === true
+      || /\.(?:mp4|mov|m4v|webm|mkv)$/iu.test(doc.file_name ?? "");
+    const isAudioDocument = doc.mime_type?.startsWith("audio/") === true
+      || /\.(?:mp3|m4a|aac|wav|ogg|opus|flac|wma)$/iu.test(doc.file_name ?? "");
+    const isPersistentMedia = isVideoDocument || isAudioDocument;
     const busyState = tasks.getBusyState(contextKey);
     busyState.transcribing = true;
     let tempFilePath: string | undefined;
@@ -342,12 +467,23 @@ export function registerTelegramInputRoutes(
     const workspace = session.getCurrentWorkspace();
     let stagedFile: StagedFile;
     try {
-      stagedFile = await stageFile(
-        tempFilePath,
-        doc.file_name ?? "document",
-        doc.mime_type ?? "application/octet-stream",
-        { workspace: config.workspace, turnId, maxFileSize: config.maxFileSize },
-      );
+      stagedFile = isPersistentMedia
+        ? await stagePersistentUpload(
+            tempFilePath,
+            doc.file_name ?? `${isVideoDocument ? "video" : "audio"}-${ctx.message.message_id}`,
+            doc.mime_type ?? (isVideoDocument ? "video/mp4" : "audio/mpeg"),
+            {
+              workspace,
+              maxFileSize: config.maxFileSize,
+              category: isVideoDocument ? "videos" : "audio",
+            },
+          )
+        : await stageFile(
+            tempFilePath,
+            doc.file_name ?? "document",
+            doc.mime_type ?? "application/octet-stream",
+            { workspace, turnId, maxFileSize: config.maxFileSize },
+          );
     } catch (error) {
       await safeReply(ctx, `<b>Не удалось подготовить файл:</b> ${escapeHTML(friendlyErrorText(error))}`, {
         fallbackText: `Не удалось подготовить файл: ${friendlyErrorText(error)}`,
@@ -371,13 +507,13 @@ export function registerTelegramInputRoutes(
     const richCaption = renderTelegramRichContent(content);
     if (richCaption) promptInput.text = richCaption;
     const contextualPrompt = withTelegramMessageContext(promptInput, ctx.message, {
-      attachmentLabel: `документ «${stagedFile.safeName}»`,
+      attachmentLabel: `${isVideoDocument ? "видеофайл" : isAudioDocument ? "аудиофайл" : "документ"} «${stagedFile.safeName}»`,
     });
     await tasks.enqueueUserInput(ctx, contextKey, chatId, session, contextualPrompt, {
       turnId,
       outDir,
       queueDisplayText: caption || doc.file_name || "Документ",
-      cleanupPaths: [inboxPath(workspace, turnId)],
+      ...(isPersistentMedia ? {} : { cleanupPaths: [inboxPath(workspace, turnId)] }),
     });
   });
 
