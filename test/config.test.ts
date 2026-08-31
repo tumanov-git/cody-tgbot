@@ -20,6 +20,14 @@ const ENV_KEYS = [
   "AUTOMATION_MIN_INTERVAL_MINUTES",
   "MAX_ACTIVE_AUTOMATIONS",
   "MAX_PARALLEL_AUTOMATIONS",
+  "OPENROUTER_VIDEOTOOL_API_KEY",
+  "OPENROUTER_VIDEOTOOL",
+  "OPENROUTER_VIDEOTOOL_API_URL",
+  "CODY_VIDEO_ANALYSIS_MODEL",
+  "CODY_VIDEO_ANALYSIS_PUBLIC_ROOT",
+  "CODY_VIDEO_ANALYSIS_PUBLIC_BASE_URL",
+  "CODY_VIDEO_ANALYSIS_AUDIT_PATH",
+  "CODY_MEDIA_TRANSCRIPTION_AUDIT_PATH",
   "CODEX_SANDBOX_MODE",
   "CODEX_APPROVAL_POLICY",
   "MAX_PARALLEL_CODEX_TASKS",
@@ -72,6 +80,27 @@ describe("loadConfig", () => {
     expect(config.automationMinIntervalMinutes).toBe(15);
     expect(config.maxActiveAutomations).toBe(20);
     expect(config.maxParallelAutomations).toBe(2);
+    expect(config.openRouterVideoToolApiKey).toBeUndefined();
+    expect(config.videoAnalysisModel).toBe("qwen/qwen3.7-flash");
+    expect(config.videoAnalysisPublicBaseUrl).toBe("https://tematumanov.ru/.cody-video-analysis");
+  });
+
+  it("loads the dedicated OpenRouter video-tool configuration", () => {
+    process.env.OPENROUTER_VIDEOTOOL_API_KEY = "private-test-key";
+    process.env.CODY_VIDEO_ANALYSIS_MODEL = "example/video-model";
+    process.env.CODY_VIDEO_ANALYSIS_PUBLIC_BASE_URL = "https://files.example.test/video/";
+
+    const config = loadConfig();
+
+    expect(config.openRouterVideoToolApiKey).toBe("private-test-key");
+    expect(config.videoAnalysisModel).toBe("example/video-model");
+    expect(config.videoAnalysisPublicBaseUrl).toBe("https://files.example.test/video");
+  });
+
+  it("rejects a non-HTTPS video analysis endpoint", () => {
+    process.env.OPENROUTER_VIDEOTOOL_API_URL = "http://openrouter.example.test";
+
+    expect(() => loadConfig()).toThrow("OPENROUTER_VIDEOTOOL_API_URL");
   });
 
   it("uses the local Bot API defaults when a custom API root is configured", () => {

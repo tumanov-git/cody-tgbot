@@ -23,6 +23,13 @@ export interface CodyConfig {
   automationMinIntervalMinutes: number;
   maxActiveAutomations: number;
   maxParallelAutomations: number;
+  openRouterVideoToolApiKey?: string;
+  openRouterVideoToolApiUrl: string;
+  videoAnalysisModel: string;
+  videoAnalysisPublicRoot: string;
+  videoAnalysisPublicBaseUrl: string;
+  videoAnalysisAuditPath: string;
+  mediaTranscriptionAuditPath: string;
   codexSandboxMode: CodexSandboxMode;
   codexApprovalPolicy: CodexApprovalPolicy;
   maxParallelCodexTasks: number;
@@ -65,6 +72,31 @@ export function loadConfig(): CodyConfig {
     optionalString(process.env.MAX_PARALLEL_AUTOMATIONS),
     2,
   );
+  const openRouterVideoToolApiKey = optionalString(process.env.OPENROUTER_VIDEOTOOL_API_KEY)
+    ?? optionalString(process.env.OPENROUTER_VIDEOTOOL);
+  const openRouterVideoToolApiUrl = parseHttpsUrl(
+    optionalString(process.env.OPENROUTER_VIDEOTOOL_API_URL) ?? "https://openrouter.ai/api/v1",
+    "OPENROUTER_VIDEOTOOL_API_URL",
+  );
+  const videoAnalysisModel = optionalString(process.env.CODY_VIDEO_ANALYSIS_MODEL)
+    ?? "qwen/qwen3.7-flash";
+  const videoAnalysisPublicRoot = path.resolve(
+    optionalString(process.env.CODY_VIDEO_ANALYSIS_PUBLIC_ROOT)
+      ?? "/var/www/tematumanov.ru/.cody-video-analysis",
+  );
+  const videoAnalysisPublicBaseUrl = parseHttpsUrl(
+    optionalString(process.env.CODY_VIDEO_ANALYSIS_PUBLIC_BASE_URL)
+      ?? "https://tematumanov.ru/.cody-video-analysis",
+    "CODY_VIDEO_ANALYSIS_PUBLIC_BASE_URL",
+  );
+  const videoAnalysisAuditPath = path.resolve(
+    optionalString(process.env.CODY_VIDEO_ANALYSIS_AUDIT_PATH)
+      ?? path.join(workspace, ".cody-tgbot", "video-analysis.jsonl"),
+  );
+  const mediaTranscriptionAuditPath = path.resolve(
+    optionalString(process.env.CODY_MEDIA_TRANSCRIPTION_AUDIT_PATH)
+      ?? path.join(workspace, ".cody-tgbot", "media-transcription.jsonl"),
+  );
   const codexSandboxMode = parseSandboxMode(optionalString(process.env.CODEX_SANDBOX_MODE));
   const codexApprovalPolicy = parseApprovalPolicy(optionalString(process.env.CODEX_APPROVAL_POLICY));
   const maxParallelCodexTasks = parsePositiveIntEnv(optionalString(process.env.MAX_PARALLEL_CODEX_TASKS), 2);
@@ -86,6 +118,13 @@ export function loadConfig(): CodyConfig {
     automationMinIntervalMinutes,
     maxActiveAutomations,
     maxParallelAutomations,
+    openRouterVideoToolApiKey,
+    openRouterVideoToolApiUrl,
+    videoAnalysisModel,
+    videoAnalysisPublicRoot,
+    videoAnalysisPublicBaseUrl,
+    videoAnalysisAuditPath,
+    mediaTranscriptionAuditPath,
     codexSandboxMode,
     codexApprovalPolicy,
     maxParallelCodexTasks,
@@ -276,6 +315,19 @@ function parsePositiveIntEnv(raw: string | undefined, defaultValue: number): num
   }
 
   return parsed;
+}
+
+function parseHttpsUrl(raw: string, envName: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid ${envName}: expected an HTTPS URL`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Invalid ${envName}: expected an HTTPS URL`);
+  }
+  return parsed.toString().replace(/\/$/u, "");
 }
 
 function parseSandboxMode(raw: string | undefined): CodexSandboxMode {

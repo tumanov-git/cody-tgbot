@@ -22,6 +22,11 @@ import { PROJECT_DEVELOPER_INSTRUCTIONS, PROJECT_DYNAMIC_TOOLS, ProjectToolRunti
 import { CodexProjectAvatarGenerator, ProjectAvatarService } from "./project-avatar.js";
 import { ProjectStore } from "./project-store.js";
 import { ProjectWorkLock } from "./project-work-lock.js";
+import {
+  MEDIA_TRANSCRIPTION_DEVELOPER_INSTRUCTIONS,
+  MEDIA_TRANSCRIPTION_DYNAMIC_TOOL,
+  MediaTranscriptionRuntime,
+} from "./media-transcription.js";
 import { SessionRegistry } from "./session-registry.js";
 import {
   TELEGRAM_CHANNEL_DEVELOPER_INSTRUCTIONS,
@@ -35,6 +40,11 @@ import {
   telegramHistoryEnabled,
   telegramHistoryOptionsFromEnvironment,
 } from "./telegram-history.js";
+import {
+  ANALYZE_VIDEO_DEVELOPER_INSTRUCTIONS,
+  ANALYZE_VIDEO_DYNAMIC_TOOL,
+  VideoAnalysisRuntime,
+} from "./video-analysis.js";
 
 let registry: SessionRegistry | undefined;
 let bot: ReturnType<typeof createBot> | undefined;
@@ -117,12 +127,31 @@ try {
         resolveContext: (threadId) => registry?.findContextByThreadId(threadId),
       }))
     : undefined;
+  const mediaTranscription = new MediaTranscriptionRuntime({
+    allowedRoots: config.approvedDirectories,
+    auditPath: config.mediaTranscriptionAuditPath,
+    maxFileSize: config.maxFileSize,
+  });
+  const videoAnalysis = config.openRouterVideoToolApiKey
+    ? new VideoAnalysisRuntime({
+        allowedRoots: config.approvedDirectories,
+        apiKey: config.openRouterVideoToolApiKey,
+        apiUrl: config.openRouterVideoToolApiUrl,
+        model: config.videoAnalysisModel,
+        auditPath: config.videoAnalysisAuditPath,
+        maxFileSize: config.maxFileSize,
+        publicRoot: config.videoAnalysisPublicRoot,
+        publicBaseUrl: config.videoAnalysisPublicBaseUrl,
+      })
+    : undefined;
   registry = new SessionRegistry(config, {
     dynamicTools: [
       ...PROJECT_DYNAMIC_TOOLS,
       MANAGED_BOT_DYNAMIC_TOOL,
       AUTOMATION_DYNAMIC_TOOL,
       TELEGRAM_CHANNEL_DYNAMIC_TOOL,
+      MEDIA_TRANSCRIPTION_DYNAMIC_TOOL,
+      ...(videoAnalysis ? [ANALYZE_VIDEO_DYNAMIC_TOOL] : []),
       ...(telegramHistory ? [TELEGRAM_HISTORY_DYNAMIC_TOOL] : []),
     ],
     developerInstructions: [
@@ -130,6 +159,8 @@ try {
       MANAGED_BOT_DEVELOPER_INSTRUCTIONS,
       AUTOMATION_DEVELOPER_INSTRUCTIONS,
       TELEGRAM_CHANNEL_DEVELOPER_INSTRUCTIONS,
+      MEDIA_TRANSCRIPTION_DEVELOPER_INSTRUCTIONS,
+      ...(videoAnalysis ? [ANALYZE_VIDEO_DEVELOPER_INSTRUCTIONS] : []),
       ...(telegramHistory ? [TELEGRAM_HISTORY_DEVELOPER_INSTRUCTIONS] : []),
     ].join("\n\n"),
     dynamicToolHandler: (params) => (
@@ -139,6 +170,10 @@ try {
           ? automationTools.handle(params)
           : params.tool === TELEGRAM_CHANNEL_DYNAMIC_TOOL.name
             ? telegramChannels.handle(params)
+          : params.tool === MEDIA_TRANSCRIPTION_DYNAMIC_TOOL.name
+            ? mediaTranscription.handle(params)
+          : params.tool === ANALYZE_VIDEO_DYNAMIC_TOOL.name && videoAnalysis
+            ? videoAnalysis.handle(params)
           : params.tool === TELEGRAM_HISTORY_DYNAMIC_TOOL.name && telegramHistory
             ? telegramHistory.handle(params)
         : projectTools.handle(params)
