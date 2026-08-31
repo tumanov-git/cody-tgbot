@@ -28,6 +28,13 @@ import {
   TELEGRAM_CHANNEL_DYNAMIC_TOOL,
   TelegramChannelToolRuntime,
 } from "./telegram-channel.js";
+import {
+  TELEGRAM_HISTORY_DEVELOPER_INSTRUCTIONS,
+  TELEGRAM_HISTORY_DYNAMIC_TOOL,
+  TelegramHistoryToolRuntime,
+  telegramHistoryEnabled,
+  telegramHistoryOptionsFromEnvironment,
+} from "./telegram-history.js";
 
 let registry: SessionRegistry | undefined;
 let bot: ReturnType<typeof createBot> | undefined;
@@ -104,18 +111,26 @@ try {
     defaultTimezone: config.automationTimezone,
   });
   const telegramChannels = new TelegramChannelToolRuntime();
+  const telegramHistory = telegramHistoryEnabled()
+    ? new TelegramHistoryToolRuntime(telegramHistoryOptionsFromEnvironment({
+        ownerUserId: config.telegramOwnerUserId,
+        resolveContext: (threadId) => registry?.findContextByThreadId(threadId),
+      }))
+    : undefined;
   registry = new SessionRegistry(config, {
     dynamicTools: [
       ...PROJECT_DYNAMIC_TOOLS,
       MANAGED_BOT_DYNAMIC_TOOL,
       AUTOMATION_DYNAMIC_TOOL,
       TELEGRAM_CHANNEL_DYNAMIC_TOOL,
+      ...(telegramHistory ? [TELEGRAM_HISTORY_DYNAMIC_TOOL] : []),
     ],
     developerInstructions: [
       PROJECT_DEVELOPER_INSTRUCTIONS,
       MANAGED_BOT_DEVELOPER_INSTRUCTIONS,
       AUTOMATION_DEVELOPER_INSTRUCTIONS,
       TELEGRAM_CHANNEL_DEVELOPER_INSTRUCTIONS,
+      ...(telegramHistory ? [TELEGRAM_HISTORY_DEVELOPER_INSTRUCTIONS] : []),
     ].join("\n\n"),
     dynamicToolHandler: (params) => (
       params.tool === MANAGED_BOT_DYNAMIC_TOOL.name
@@ -124,6 +139,8 @@ try {
           ? automationTools.handle(params)
           : params.tool === TELEGRAM_CHANNEL_DYNAMIC_TOOL.name
             ? telegramChannels.handle(params)
+          : params.tool === TELEGRAM_HISTORY_DYNAMIC_TOOL.name && telegramHistory
+            ? telegramHistory.handle(params)
         : projectTools.handle(params)
     ),
   });
