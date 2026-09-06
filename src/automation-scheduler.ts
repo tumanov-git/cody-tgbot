@@ -112,6 +112,12 @@ export class AutomationScheduler {
     return claim;
   }
 
+  runEvent(automationId: string, eventKey: string, context: Record<string, unknown>): void {
+    if (this.stopped || !this.leaseOwned) throw new Error("Планировщик ещё не готов к запуску");
+    const claim = this.options.store.claimEvent(automationId, eventKey, context, new Date(), this.instanceId);
+    if (claim) this.enqueueClaim(claim);
+  }
+
   async stop(automationId: string): Promise<AutomationRecord> {
     const automation = this.options.store.require(automationId);
     if (!automation.claimToken) throw new Error("Автоматизация сейчас не выполняется");

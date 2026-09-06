@@ -15,6 +15,10 @@ const WEEKDAYS = [
 ] as const;
 
 export function normalizeAutomationSchedule(schedule: AutomationSchedule): AutomationSchedule {
+  if (schedule.kind === "event") {
+    if (schedule.event !== "provider_outage") throw new Error("Неизвестное событие автоматизации");
+    return { kind: "event", event: schedule.event };
+  }
   if (schedule.kind === "once") {
     const at = parseDate(schedule.at, "Время одноразового запуска");
     return { kind: "once", at: at.toISOString() };
@@ -52,6 +56,7 @@ export function firstAutomationRun(schedule: AutomationSchedule, now = new Date(
 }
 
 export function nextAutomationRun(schedule: AutomationSchedule, after: Date): Date {
+  if (schedule.kind === "event") throw new Error("Событие не имеет времени запуска");
   if (schedule.kind === "once") return parseDate(schedule.at, "Время одноразового запуска");
   if (schedule.kind === "interval") {
     return new Date(after.getTime() + schedule.everyMinutes * 60_000);
@@ -71,7 +76,7 @@ export function validateAutomationFrequency(
   minimumMinutes: number,
   now = new Date(),
 ): void {
-  if (schedule.kind === "once") return;
+  if (schedule.kind === "once" || schedule.kind === "event") return;
   const minimumMs = minimumMinutes * 60_000;
   if (schedule.kind === "interval") {
     if (schedule.everyMinutes < minimumMinutes) {
@@ -93,6 +98,7 @@ export function describeAutomationSchedule(
   schedule: AutomationSchedule,
   defaultTimezone = "Europe/Moscow",
 ): string {
+  if (schedule.kind === "event") return "При сбое сервиса моделей";
   if (schedule.kind === "once") {
     const date = parseDate(schedule.at, "Время одноразового запуска");
     return `Один раз · ${new Intl.DateTimeFormat("ru-RU", {

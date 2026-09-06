@@ -500,7 +500,7 @@ export function renderExecutionDetails(
       ? [`<b>Завершён:</b> ${escapeHTML(formatAutomationDate(execution.finishedAt, timezone))}`]
       : []),
     `<b>Длительность:</b> ${escapeHTML(formatExecutionDuration(execution))}`,
-    `<b>Запуск:</b> ${execution.source === "manual" ? "вручную" : "по расписанию"}`,
+    `<b>Запуск:</b> ${execution.eventKey ? "по событию" : execution.source === "manual" ? "вручную" : "по расписанию"}`,
     `<b>Доставка:</b> ${escapeHTML(deliveryStatusLabel(execution))}`,
   ];
   if (execution.result && execution.status !== "silent") {

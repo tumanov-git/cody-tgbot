@@ -18,6 +18,7 @@ export type AutomationDeliveryStatus =
   | "failed";
 
 export type AutomationSchedule =
+  | { kind: "event"; event: "provider_outage" }
   | { kind: "once"; at: string }
   | { kind: "interval"; everyMinutes: number }
   | { kind: "cron"; expression: string; timezone: string };
@@ -52,6 +53,7 @@ export interface AutomationRecord {
 }
 
 export interface AutomationExecution {
+  eventKey?: string;
   id: string;
   automationId: string;
   source: "scheduled" | "manual";

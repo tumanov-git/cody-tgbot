@@ -141,6 +141,15 @@ export class AutomationStore {
     this.db.pragma("busy_timeout = 5000");
     this.db.pragma("foreign_keys = ON");
     this.initialize();
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS automation_events (
+        event_key TEXT PRIMARY KEY, automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+        execution_id TEXT REFERENCES automation_executions(id) ON DELETE SET NULL, context_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS automation_event_state (
+        automation_id TEXT PRIMARY KEY REFERENCES automations(id) ON DELETE CASCADE, state_json TEXT NOT NULL
+      );
+    `);
     this.canonicalizeScheduleDescriptions();
   }
 
@@ -151,7 +160,7 @@ export class AutomationStore {
   create(input: CreateAutomationInput, now = new Date()): AutomationRecord {
     const schedule = normalizeAutomationSchedule(input.schedule);
     validateAutomationFrequency(schedule, this.minimumIntervalMinutes, now);
-    const nextRunAt = firstAutomationRun(schedule, now).toISOString();
+    const nextRunAt = schedule.kind === "event" ? null : firstAutomationRun(schedule, now).toISOString();
     const repeatLimit = normalizeRepeatLimit(input.repeatLimit, schedule.kind === "once" ? 1 : null);
     const projectId = bounded(input.projectId, 80, "project_id");
     const name = bounded(input.name, 80, "Название");
@@ -242,7 +251,7 @@ export class AutomationStore {
       ? normalizeRepeatLimit(input.repeatLimit, schedule.kind === "once" ? 1 : null)
       : current.repeatLimit;
     const nextRunAt = scheduleChanged
-      ? firstAutomationRun(schedule, now).toISOString()
+      ? schedule.kind === "event" ? null : firstAutomationRun(schedule, now).toISOString()
       : current.nextRunAt ?? null;
     const state = current.state === "completed" && scheduleChanged ? "scheduled" : current.state;
     if (state === "scheduled" && current.state !== "scheduled") {
@@ -284,7 +293,7 @@ export class AutomationStore {
     const current = this.requireIdle(id);
     if (current.state !== "paused") return current;
     this.ensureActivationAllowed(current.chatId, current.id);
-    const nextRunAt = current.schedule.kind === "once"
+    const nextRunAt = current.schedule.kind === "event" ? null : current.schedule.kind === "once"
       ? firstAutomationRun(current.schedule, now).toISOString()
       : nextAutomationRun(current.schedule, now).toISOString();
     this.db.prepare(`
@@ -453,6 +462,38 @@ export class AutomationStore {
     })();
   }
 
+  // The event key and native execution are committed together: a monitor restart cannot replay it.
+  claimEvent(id: string, eventKey: string, context: Record<string, unknown>, now = new Date(), runnerId = "standalone"): ClaimedAutomation | null {
+    return this.db.transaction(() => {
+      if (this.db.prepare("SELECT 1 FROM automation_events WHERE event_key = ?").get(eventKey)) return null;
+      const current = this.require(id);
+      if (current.schedule.kind !== "event" || current.state !== "scheduled") return null;
+      if (current.repeatLimit !== null && current.runCount >= current.repeatLimit) return null;
+      const claim = this.claimNow(id, now, runnerId);
+      this.db.prepare("UPDATE automations SET run_count = run_count + 1 WHERE id = ?").run(id);
+      this.db.prepare("INSERT INTO automation_events VALUES (?, ?, ?, ?)")
+        .run(eventKey, id, claim.execution.id, JSON.stringify(context));
+      return { automation: this.require(id), execution: this.requireExecution(claim.execution.id) };
+    })();
+  }
+
+  eventContext(executionId: string): Record<string, unknown> | undefined {
+    const row = this.db.prepare("SELECT context_json FROM automation_events WHERE execution_id = ?")
+      .get(executionId) as { context_json: string } | undefined;
+    return row ? JSON.parse(row.context_json) as Record<string, unknown> : undefined;
+  }
+
+  readEventState(id: string): unknown {
+    const row = this.db.prepare("SELECT state_json FROM automation_event_state WHERE automation_id = ?")
+      .get(id) as { state_json: string } | undefined;
+    return row ? JSON.parse(row.state_json) : undefined;
+  }
+
+  writeEventState(id: string, state: unknown): void {
+    this.db.prepare("INSERT INTO automation_event_state VALUES (?, ?) ON CONFLICT(automation_id) DO UPDATE SET state_json = excluded.state_json")
+      .run(id, JSON.stringify(state));
+  }
+
   markRunning(executionId: string, runnerId = "standalone", now = new Date()): AutomationExecution {
     const updated = this.db.prepare(`
       UPDATE automation_executions SET status = 'running', started_at = ?
@@ -514,7 +555,7 @@ export class AutomationStore {
         ? "paused"
         : current.state === "paused"
           ? "paused"
-          : current.nextRunAt
+          : current.nextRunAt || (current.schedule.kind === "event" && (current.repeatLimit === null || current.runCount < current.repeatLimit))
             ? "scheduled"
             : "completed";
       const updated = this.db.prepare(`
@@ -584,7 +625,7 @@ export class AutomationStore {
             state = CASE
               WHEN state = 'paused' THEN 'paused'
               WHEN ? THEN 'paused'
-              WHEN next_run_at IS NULL THEN 'completed'
+              WHEN next_run_at IS NULL AND json_extract(schedule_json, '$.kind') != 'event' THEN 'completed'
               ELSE 'scheduled'
             END,
             claim_token = NULL, claimed_at = NULL, last_run_at = ?,
@@ -634,7 +675,7 @@ export class AutomationStore {
       Math.max(1, Math.min(limit, 200)),
       Math.max(0, offset),
     ) as ExecutionRow[];
-    return rows.map(executionFromRow);
+    return rows.map(row => this.withEventKey(executionFromRow(row)));
   }
 
   countExecutions(automationId: string): number {
@@ -884,10 +925,15 @@ export class AutomationStore {
     return this.requireExecution(id);
   }
 
+  private withEventKey(execution: AutomationExecution): AutomationExecution {
+    const event = this.db.prepare("SELECT event_key FROM automation_events WHERE execution_id = ?").get(execution.id) as { event_key: string } | undefined;
+    return event ? { ...execution, eventKey: event.event_key } : execution;
+  }
+
   private requireExecution(id: string): AutomationExecution {
     const row = this.db.prepare("SELECT * FROM automation_executions WHERE id = ?").get(id) as ExecutionRow | undefined;
     if (!row) throw new Error("Запуск автоматизации не найден");
-    return executionFromRow(row);
+    return this.withEventKey(executionFromRow(row));
   }
 
   private requireArtifactDelivery(

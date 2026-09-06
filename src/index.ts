@@ -1,3 +1,4 @@
+import { ProviderIncidentMonitor } from "./provider-incidents.js";
 import path from "node:path";
 
 import { Api } from "grammy";
@@ -54,6 +55,7 @@ let projectAvatars: ProjectAvatarService | undefined;
 let managedBots: ManagedBotService | undefined;
 let automationStore: AutomationStore | undefined;
 let automationScheduler: AutomationScheduler | undefined;
+let incidentMonitor: ProviderIncidentMonitor | undefined;
 let unsubscribeAuth: (() => void) | undefined;
 
 try {
@@ -113,6 +115,7 @@ try {
       }
     },
   });
+  incidentMonitor = new ProviderIncidentMonitor({ store: automationStore, scheduler: automationScheduler, ownerUserId: config.telegramOwnerUserId });
   const automationTools = new AutomationToolRuntime({
     store: automationStore,
     scheduler: automationScheduler,
@@ -231,6 +234,7 @@ try {
   registry?.disposeAll();
   projectAvatars?.dispose();
   automationScheduler?.dispose();
+  incidentMonitor?.dispose();
   automationStore?.close();
   process.exit(1);
 }
@@ -249,6 +253,7 @@ const shutdown = (signal: NodeJS.Signals) => {
   unsubscribeAuth?.();
   projectAvatars?.dispose();
   automationScheduler?.dispose();
+  incidentMonitor?.dispose();
   if (bot) bot.stop();
 
   setTimeout(() => {
@@ -272,6 +277,7 @@ async function startPolling(): Promise<void> {
       onStart: () => {
         restartAttempts = 0;
         automationScheduler?.start();
+        incidentMonitor?.start();
       },
     });
   } catch (error) {
