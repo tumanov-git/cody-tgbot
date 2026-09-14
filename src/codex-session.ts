@@ -77,18 +77,6 @@ export interface CreateOptions {
   preferences?: CodexPreferences;
 }
 
-export interface CodexTurnOptions {
-  collaborationMode?: "plan" | "default";
-}
-
-interface CollaborationModeListResponse {
-  data: Array<{
-    mode: "plan" | "default";
-    model?: string | null;
-    reasoning_effort?: string | null;
-  }>;
-}
-
 export type CodexPromptInput = string | {
   text?: string;
   imagePaths?: string[];
@@ -226,13 +214,9 @@ export class CodexSessionService {
   async prompt(
     input: CodexPromptInput,
     callbacks: CodexSessionCallbacks,
-    options: CodexTurnOptions = {},
   ): Promise<void> {
     const initialContext = this.pendingInitialContext;
     await this.executeTurn(callbacks, async (threadId) => {
-      const collaborationMode = options.collaborationMode
-        ? await this.buildCollaborationMode(options.collaborationMode)
-        : undefined;
       const response = await this.appServer.request<TurnStartResponse>("turn/start", {
         threadId,
         input: this.buildAppServerInput(input),
@@ -249,24 +233,10 @@ export class CodexSessionService {
         effort: this.preferences.reasoningEffort ?? null,
         serviceTier: this.preferences.serviceTier ?? null,
         sandboxPolicy: sandboxPolicy(this.preferences.sandboxMode, this.getApprovedDirectories()),
-        ...(collaborationMode ? { collaborationMode } : {}),
       });
       if (this.pendingInitialContext === initialContext) this.pendingInitialContext = undefined;
       return response;
     });
-  }
-
-  async review(callbacks: CodexSessionCallbacks, instructions?: string): Promise<void> {
-    await this.executeTurn(callbacks, (threadId) => this.appServer.request<TurnStartResponse>(
-      "review/start",
-      {
-        threadId,
-        delivery: "inline",
-        target: instructions?.trim()
-          ? { type: "custom", instructions: instructions.trim() }
-          : { type: "uncommittedChanges" },
-      },
-    ));
   }
 
   private async executeTurn(
@@ -475,30 +445,6 @@ export class CodexSessionService {
       );
     }
     this.threadAttached = false;
-  }
-
-  private async buildCollaborationMode(mode: "plan" | "default"): Promise<Record<string, unknown>> {
-    let preset: CollaborationModeListResponse["data"][number] | undefined;
-    try {
-      const response = await this.appServer.request<CollaborationModeListResponse>(
-        "collaborationMode/list",
-        {},
-      );
-      preset = response.data.find((candidate) => candidate.mode === mode);
-    } catch (error) {
-      console.warn(
-        `Failed to load Codex ${mode} preset:`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-    return {
-      mode,
-      settings: {
-        model: this.preferences.model ?? preset?.model ?? this.currentModel ?? "",
-        reasoning_effort: this.preferences.reasoningEffort ?? preset?.reasoning_effort ?? null,
-        developer_instructions: null,
-      },
-    };
   }
 
   private buildAppServerInput(input: CodexPromptInput): Array<Record<string, unknown>> {

@@ -268,45 +268,6 @@ export function createBot(
     await showMenu(ctx);
   });
 
-  bot.command("plan", async (ctx) => {
-    if (!await authUi.requireReady(ctx)) return;
-    const task = ctx.match.trim();
-    if (!task) {
-      await safeReply(ctx, "Напиши задачу после <code>/plan</code>", {
-        fallbackText: "Напиши задачу после /plan",
-      });
-      return;
-    }
-    const contextSession = await tasks.getContextSession(ctx, { deferThreadStart: true });
-    if (!contextSession || !ctx.chat) return;
-    await tasks.enqueue(
-      ctx,
-      contextSession.contextKey,
-      ctx.chat.id,
-      contextSession.session,
-      task,
-      { executionMode: "plan", queueDisplayText: task },
-    );
-  });
-
-  bot.command("review", async (ctx) => {
-    if (!await authUi.requireReady(ctx)) return;
-    const instructions = ctx.match.trim();
-    const contextSession = await tasks.getContextSession(ctx, { deferThreadStart: true });
-    if (!contextSession || !ctx.chat) return;
-    await tasks.enqueue(
-      ctx,
-      contextSession.contextKey,
-      ctx.chat.id,
-      contextSession.session,
-      instructions,
-      {
-        executionMode: "review",
-        queueDisplayText: instructions || "Проверить текущие изменения",
-      },
-    );
-  });
-
   registerCodexSettingsUi({ bot, registry, automationScheduler, showTextScreen });
 
   bot.callbackQuery(`${MENU_CALLBACK_PREFIX}home`, async (ctx) => {

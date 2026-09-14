@@ -158,15 +158,7 @@ export class TaskRunner {
         await this.options.runtimeJobs.patch(job.id, { resumeThreadId: threadId });
         this.options.registry.updateMetadata(contextKey, session);
       }
-      if (job.executionMode === "review") {
-        await session.review(callbacks, promptText(job.userInput));
-      } else {
-        await session.prompt(
-          promptInput,
-          callbacks,
-          job.executionMode === "plan" ? { collaborationMode: "plan" } : {},
-        );
-      }
+      await session.prompt(promptInput, callbacks);
       this.options.registry.updateMetadata(contextKey, session, { titleSource });
       const activeThreadId = session.getInfo().threadId;
       if (activeThreadId) {

@@ -25,7 +25,6 @@ export interface RuntimeJob {
   liveMessageId?: number;
   startedAt?: string;
   cleanupPaths?: string[];
-  executionMode?: "default" | "plan" | "review";
 }
 
 interface StoredRuntimeJobs {
@@ -155,7 +154,6 @@ function isRuntimeJob(value: unknown): value is RuntimeJob {
     && isOptionalNumber(job.liveMessageId)
     && isOptionalString(job.startedAt)
     && isOptionalStringArray(job.cleanupPaths)
-    && (job.executionMode === undefined || job.executionMode === "default" || job.executionMode === "plan" || job.executionMode === "review")
   );
 }
 

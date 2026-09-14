@@ -38,7 +38,6 @@ export type EnqueuePromptOptions = {
   resumeThreadId?: string;
   queueDisplayText?: string;
   cleanupPaths?: string[];
-  executionMode?: "default" | "plan" | "review";
   liveMessageId?: number;
 };
 
@@ -348,7 +347,6 @@ export class TaskController {
       outDir: options?.outDir ?? outboxPath(workspace, turnId),
       resumeThreadId: options?.resumeThreadId ?? session.getInfo().threadId ?? undefined,
       cleanupPaths: options?.cleanupPaths,
-      executionMode: options?.executionMode,
       liveMessageId: options?.liveMessageId,
     };
     await this.runtimeJobs.put(job);
@@ -637,7 +635,6 @@ function mergeBatchedUserInputs(items: ResolvedBatchedUserInput[]): {
       resumeThreadId: [...items].reverse().find((item) => item.options?.resumeThreadId)?.options?.resumeThreadId,
       queueDisplayText: displayText,
       cleanupPaths: cleanupPaths.length > 0 ? cleanupPaths : undefined,
-      executionMode: items.find((item) => item.options?.executionMode)?.options?.executionMode,
     },
   };
 }

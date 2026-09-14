@@ -25,7 +25,7 @@ class FakeAppServer implements CodexAppServerTransport {
         : this.nextThreadId;
       return { thread: { id: threadId } } as T;
     }
-    if (method === "turn/start" || method === "review/start") {
+    if (method === "turn/start") {
       queueMicrotask(() => {
         for (const notification of this.notificationsAfterTurnStart) {
           this.emit(notification.method, notification.params);
@@ -35,14 +35,6 @@ class FakeAppServer implements CodexAppServerTransport {
     }
     if (method === "turn/steer") {
       return { turnId: this.nextTurnId } as T;
-    }
-    if (method === "collaborationMode/list") {
-      return {
-        data: [
-          { mode: "plan", model: null, reasoning_effort: "medium" },
-          { mode: "default", model: null, reasoning_effort: null },
-        ],
-      } as T;
     }
     return {} as T;
   }
@@ -484,7 +476,7 @@ describe("CodexSessionService with app-server", () => {
     await promptPromise;
   });
 
-  it("applies per-dialog model, reasoning, fast mode, access, and plan mode", async () => {
+  it("applies per-dialog model, reasoning, fast mode, and access", async () => {
     const appServer = new FakeAppServer();
     appServer.notificationsAfterTurnStart = [
       {
@@ -502,7 +494,7 @@ describe("CodexSessionService with app-server", () => {
       },
     }, appServer);
 
-    await service.prompt("спланируй", createCallbacks(), { collaborationMode: "plan" });
+    await service.prompt("сделай", createCallbacks());
 
     expect(appServer.requests[0]).toMatchObject({
       method: "thread/start",
@@ -521,62 +513,9 @@ describe("CodexSessionService with app-server", () => {
         serviceTier: "priority",
         approvalPolicy: "on-request",
         sandboxPolicy: { type: "readOnly", networkAccess: false },
-        collaborationMode: {
-          mode: "plan",
-          settings: {
-            model: "gpt-5.6-sol",
-            reasoning_effort: "high",
-            developer_instructions: null,
-          },
-        },
       },
     });
   });
-
-  it("uses the native Plan reasoning preset when the dialog has no override", async () => {
-    const appServer = new FakeAppServer();
-    appServer.notificationsAfterTurnStart = [
-      {
-        method: "turn/completed",
-        params: { threadId: "0198-thread", turn: { id: "0198-turn", status: "completed" } },
-      },
-    ];
-    const service = await CodexSessionService.create(createConfig(), undefined, appServer);
-
-    await service.prompt("спланируй", createCallbacks(), { collaborationMode: "plan" });
-
-    expect(appServer.requests.find((entry) => entry.method === "turn/start")).toMatchObject({
-      params: {
-        collaborationMode: {
-          mode: "plan",
-          settings: { model: "gpt-5.4", reasoning_effort: "medium" },
-        },
-      },
-    });
-  });
-
-  it("starts native inline reviews", async () => {
-    const appServer = new FakeAppServer();
-    appServer.notificationsAfterTurnStart = [
-      {
-        method: "turn/completed",
-        params: { threadId: "0198-thread", turn: { id: "0198-turn", status: "completed" } },
-      },
-    ];
-    const service = await CodexSessionService.create(createConfig(), undefined, appServer);
-
-    await service.review(createCallbacks());
-
-    expect(appServer.requests).toContainEqual({
-      method: "review/start",
-      params: {
-        threadId: "0198-thread",
-        delivery: "inline",
-        target: { type: "uncommittedChanges" },
-      },
-    });
-  });
-
   it("routes agent questions and approvals to the active Telegram callbacks", async () => {
     const appServer = new FakeAppServer();
     const callbacks = createCallbacks();
