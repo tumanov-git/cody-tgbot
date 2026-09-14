@@ -5,6 +5,7 @@ dist/
 .cody-tgbot/
 .telecodex/
 workspaces/
+aero-kart/
 runtime/
 *.log
 coverage/
